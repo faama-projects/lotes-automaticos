@@ -28,7 +28,15 @@ def buscar_baixas(data_inicial, data_final):
             cp.valor_juros AS Valor_Juros,
             cp.valor_parcela AS Valor_Parcela,
             (cp.valor_parcela + cp.valor_juros) AS Total,
-            pr.amortizacao AS Valor_Base,
+
+            -- Subconsulta segura para buscar a 1ª amortização válida (> 0 e não nula)
+            (SELECT TOP 1 pr2.amortizacao
+            FROM condominio.price pr2
+            WHERE pr2.id_comprador_lote = pr.id_comprador_lote
+            AND pr2.amortizacao IS NOT NULL
+            AND pr2.amortizacao > 0
+            ORDER BY pr2.parcela ASC) AS Valor_Base,
+            
             cp.data_credito AS Data,
             cp.nosso_numero AS Documento,
             cp.tipo_baixa AS Tipo_Pagto
@@ -37,9 +45,10 @@ def buscar_baixas(data_inicial, data_final):
         JOIN condominio.comprador_lote cl ON cl.id = pr.id_comprador_lote
         JOIN condominio.comprador c ON c.id = cl.id_comprador
         JOIN condominio.lote l ON l.id = cl.id_lote
-        WHERE cp.data_credito BETWEEN '{data_inicial}' AND '{data_final}'
-        AND cp.excluido = 0
-        ORDER BY cp.data_credito
+        WHERE 
+            cp.data_credito BETWEEN '{data_inicial}' AND '{data_final}'
+            AND cp.excluido = 0
+        ORDER BY cp.data_credito, pr.parcela
     """
     conn = conectar_sql_server()
     return pd.read_sql(query, conn)
@@ -47,10 +56,47 @@ def buscar_baixas(data_inicial, data_final):
 def criar_lancamento_padrao(lote, comprador, parcela, valor_parcela, valor_base):
     historico = f"Pagto. Parcela - {parcela} - {comprador}"
     return [
-        {"Conta": "1139080", "Sub-Conta": lote, "Fundo Operativo": "10", "Departamento": "8012", "Restrição": "0A", "Valor": -valor_base, "Aviso": "N", "Histórico": historico},
-        {"Conta": "3181025", "Sub-Conta": "1", "Fundo Operativo": "10", "Departamento": "8012", "Restrição": "2", "Valor": -(valor_parcela - valor_base), "Aviso": "N", "Histórico": historico},
-        {"Conta": "2164013", "Sub-Conta": "", "Fundo Operativo": "10", "Departamento": "8012", "Restrição": "0A", "Valor": valor_base, "Aviso": "N", "Histórico": historico},
-        {"Conta": "3189005", "Sub-Conta": "", "Fundo Operativo": "10", "Departamento": "8012", "Restrição": "2", "Valor": -valor_base, "Aviso": "N", "Histórico": historico}
+        {
+            "Conta": "1139080", 
+            "Sub-Conta": lote, 
+            "Fundo Operativo": "10", 
+            "Departamento": "8012", 
+            "Restrição": "0A", 
+            "Valor": -valor_base, 
+            "Aviso": "N", 
+            "Histórico": historico
+        },
+        {
+            "Conta": "3181025", 
+            "Sub-Conta": "1", 
+            "Fundo Operativo": "10", 
+            "Departamento": "8012", 
+            "Restrição": "2", 
+            "Valor": -(valor_parcela - valor_base), 
+            "Aviso": "N", 
+            "Histórico": historico
+        },
+        {
+            "Conta": "2164013", 
+            "Sub-Conta": "", 
+            "Fundo Operativo": "10", 
+            "Departamento": "8012", 
+            "Restrição": "0A", 
+            "Valor": valor_base, 
+            "Aviso": "N", 
+            "Histórico": historico
+        },
+        {
+            "Conta": "3189005", 
+            
+            "Sub-Conta": "", 
+            "Fundo Operativo": "10", 
+            "Departamento": "8012", 
+            "Restrição": "2", 
+            "Valor": -valor_base, 
+            "Aviso": "N", 
+            "Histórico": historico
+        }
     ]
 
 def gerar_lancamento_bancario(valor, historico, conta_recebimento, subconta=""):
@@ -67,9 +113,18 @@ def gerar_lancamento_bancario(valor, historico, conta_recebimento, subconta=""):
 
 def exportar_com_lote(nome_arquivo, numero_lote, df, pasta_destino):
     caminho = os.path.join(pasta_destino, nome_arquivo)
-    with open(caminho, 'w', encoding='utf-8-sig', newline='') as f:
-        f.write(str(numero_lote) + ';' * 7 + '\n')
-        df.to_csv(f, index=False, header=False, sep=';', lineterminator='\n')
+
+    primeira_linha = pd.DataFrame([[numero_lote] + [''] * (len(df.columns) - 1)], columns=df.columns)
+    df_final = pd.concat([primeira_linha, df], ignore_index=True)
+
+    df_final.to_csv(
+        caminho,
+        index=False,
+        header=False,
+        sep=';',
+        encoding='windows-1252',   # igual ao Excel padrão no Brasil
+        lineterminator='\r\n'     # quebra de linha padrão Windows
+    )
 
 def salvar_pasta_usada(pasta):
     with open(PASTA_CONFIG, 'w') as f:
@@ -84,9 +139,9 @@ def carregar_pasta_usada():
 class App:
     def __init__(self, root):
         self.root = root
-        self.root.title("Gerador de Lançamentos Contábeis - Preview Separado")
+        self.root.title("Gerador de Lançamentos Contábeis")
         self.root.geometry("1440x600")
-        self.root.resizable(False, False)
+        self.root.resizable(True, True)
 
         self.df_bancaria = None
         self.df_manual = None
@@ -160,7 +215,7 @@ class App:
             data_ini = self.data_inicial.get()
             data_fim = self.data_final.get()
             df = buscar_baixas(data_ini, data_fim)
-            self.df_bancaria = self.processar_bancarios(df[df["Tipo_Pagto"].isin(["A", "R", "B"])])
+            self.df_bancaria = self.processar_bancarios(df[df["Tipo_Pagto"].isin(["A", "B"])])
             self.df_manual = self.processar_manuais(df[df["Tipo_Pagto"].isin(["M"])])
             self.mostrar_preview(self.df_bancaria, self.tree_bancario)
             self.mostrar_preview(self.df_manual, self.tree_manual)
@@ -211,15 +266,15 @@ class App:
             elif col == "Sub-Conta":
                 tree.column(col, width=100, anchor='w', stretch=False)
             elif col == "Fundo Operativo":
-                tree.column(col, width=80, anchor='w', stretch=False)
+                tree.column(col, width=100, anchor='w', stretch=False)
             elif col == "Departamento":
-                tree.column(col, width=80, anchor='w', stretch=False)
+                tree.column(col, width=100, anchor='w', stretch=False)
             elif col == "Restrição":
-                tree.column(col, width=60, anchor='w', stretch=False)
+                tree.column(col, width=80, anchor='w', stretch=False)
             elif col == "Valor":
                 tree.column(col, width=100, anchor='w', stretch=False)
             elif col == "Aviso":
-                tree.column(col, width=60, anchor='w', stretch=False)
+                tree.column(col, width=80, anchor='w', stretch=False)
             elif col == "Histórico":
                 tree.column(col, width=400, anchor='w', stretch=False)
             else:
