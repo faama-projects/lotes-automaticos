@@ -1,11 +1,15 @@
+import os
 import pandas as pd
 import pyodbc
-import os
+import tkinter as tk
+from tkinter import filedialog, ttk, messagebox
 from dotenv import load_dotenv
+import json
 
 load_dotenv()
 
-# Conexão com SQL Server
+PASTA_CONFIG = "ultima_pasta.json"
+
 def conectar_sql_server():
     return pyodbc.connect(
         f"DRIVER={{ODBC Driver 17 for SQL Server}};"
@@ -15,7 +19,6 @@ def conectar_sql_server():
         f"PWD={os.getenv('SQL_PASSWORD')}"
     )
 
-# Consulta SQL
 def buscar_baixas(data_inicial, data_final):
     query = f"""
         SELECT
@@ -41,7 +44,6 @@ def buscar_baixas(data_inicial, data_final):
     conn = conectar_sql_server()
     return pd.read_sql(query, conn)
 
-# Lançamentos padrão (baixa)
 def criar_lancamento_padrao(lote, comprador, parcela, valor_parcela, valor_base):
     historico = f"Pagto. Parcela - {parcela} - {comprador}"
     return [
@@ -51,46 +53,200 @@ def criar_lancamento_padrao(lote, comprador, parcela, valor_parcela, valor_base)
         {"Conta": "3189005", "Sub-Conta": "", "Fundo Operativo": "10", "Departamento": "8012", "Restrição": "2", "Valor": -valor_base, "Aviso": "N", "Histórico": historico}
     ]
 
-# Lançamento de recebimento bancário
-def gerar_lancamento_bancario(data, valor_total, historico, conta_recebimento, subconta=""):
-    return [
-        {"Conta": conta_recebimento, "Sub-Conta": subconta, "Fundo Operativo": "10", "Departamento": "8012", "Restrição": "0A", "Valor": valor_total, "Aviso": "N", "Histórico": historico},
-        {"Conta": "1112001", "Sub-Conta": subconta, "Fundo Operativo": "10", "Departamento": "8012", "Restrição": "0A", "Valor": -valor_total, "Aviso": "N", "Histórico": historico}
-    ]
+def gerar_lancamento_bancario(valor, historico, conta_recebimento, subconta=""):
+    return [{
+        "Conta": conta_recebimento,
+        "Sub-Conta": subconta,
+        "Fundo Operativo": "10",
+        "Departamento": "8012",
+        "Restrição": "0A",
+        "Valor": valor,
+        "Aviso": "N",
+        "Histórico": historico
+    }]
 
-# Função principal
-def main():
-    data_inicial = input("Data inicial (YYYY-MM-DD): ")
-    data_final = input("Data final (YYYY-MM-DD): ")
-    conta_recebimento = input("Conta de recebimento bancário: ")
-    subconta_recebimento = input("Subconta (opcional): ")
+def exportar_com_lote(nome_arquivo, numero_lote, df, pasta_destino):
+    caminho = os.path.join(pasta_destino, nome_arquivo)
+    with open(caminho, 'w', encoding='utf-8-sig', newline='') as f:
+        f.write(str(numero_lote) + ';' * 7 + '\n')
+        df.to_csv(f, index=False, header=False, sep=';', lineterminator='\n')
 
-    df = buscar_baixas(data_inicial, data_final)
+def salvar_pasta_usada(pasta):
+    with open(PASTA_CONFIG, 'w') as f:
+        json.dump({"ultima_pasta": pasta}, f)
 
-    bancarias = df[df["Tipo_Pagto"].isin(["A", "R"])]
-    manuais = df[df["Tipo_Pagto"].isin(["M", "B"])]
+def carregar_pasta_usada():
+    if os.path.exists(PASTA_CONFIG):
+        with open(PASTA_CONFIG, 'r') as f:
+            return json.load(f).get("ultima_pasta", "")
+    return ""
 
-    # === LANÇAMENTOS BANCÁRIOS ===
-    lanc_bancarias = []
-    for data_baixa, grupo in bancarias.groupby("Data"):
-        total_dia = grupo["Total"].sum()
-        historico = f"Recebimento bancário do dia {data_baixa.strftime('%d/%m/%Y')}"
-        lanc_bancarias.extend(gerar_lancamento_bancario(data_baixa, total_dia, historico, conta_recebimento, subconta_recebimento))
-        for _, row in grupo.iterrows():
-            lanc_bancarias.extend(criar_lancamento_padrao(row.Lote, row.Comprador, row.Parcela, row.Valor_Parcela, row.Valor_Base))
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Gerador de Lançamentos Contábeis - Preview Separado")
+        self.root.geometry("1440x600")
+        self.root.resizable(False, False)
 
-    # === LANÇAMENTOS MANUAIS ===
-    lanc_manuais = []
-    for _, row in manuais.iterrows():
-        historico = f"Recebimento manual - Parcela {row.Parcela} - {row.Comprador}"
-        lanc_manuais.extend(gerar_lancamento_bancario(row.Data, row.Total, historico, conta_recebimento, subconta_recebimento))
-        lanc_manuais.extend(criar_lancamento_padrao(row.Lote, row.Comprador, row.Parcela, row.Valor_Parcela, row.Valor_Base))
+        self.df_bancaria = None
+        self.df_manual = None
+        self.pasta_destino = carregar_pasta_usada()
 
-    # Exporta
-    pd.DataFrame(lanc_bancarias).to_csv("lancamentos_bancaria.csv", index=False, header=False, sep=';')
-    pd.DataFrame(lanc_manuais).to_csv("lancamentos_manual.csv", index=False, header=False, sep=';')
+        form_frame = tk.Frame(root)
+        form_frame.grid(row=0, column=0, sticky="nw", padx=10, pady=10)
 
-    print("\n✅ Lançamentos contábeis gerados com sucesso!")
+        preview_frame = tk.Frame(root)
+        preview_frame.grid(row=0, column=1, rowspan=2, sticky="nsew", padx=10, pady=10)
+
+        tk.Label(form_frame, text="Data Inicial (YYYY-MM-DD)").grid(row=0, column=0, sticky="w")
+        self.data_inicial = tk.Entry(form_frame)
+        self.data_inicial.grid(row=0, column=1, sticky="we")
+
+        tk.Label(form_frame, text="Data Final (YYYY-MM-DD)").grid(row=1, column=0, sticky="w")
+        self.data_final = tk.Entry(form_frame)
+        self.data_final.grid(row=1, column=1, sticky="we")
+
+        tk.Label(form_frame, text="Conta Contábil").grid(row=2, column=0, sticky="w")
+        self.conta = tk.Entry(form_frame)
+        self.conta.grid(row=2, column=1, sticky="we")
+
+        tk.Label(form_frame, text="Subconta (Conta Bancária)").grid(row=3, column=0, sticky="w")
+        self.subconta = tk.Entry(form_frame)
+        self.subconta.grid(row=3, column=1, sticky="we")
+
+        self.btn_pasta = tk.Button(form_frame, text="Selecionar Pasta", command=self.selecionar_pasta)
+        self.btn_pasta.grid(row=4, column=0, columnspan=2, pady=5)
+
+        self.btn_buscar = tk.Button(form_frame, text="Buscar e Mostrar Preview", command=self.buscar_dados)
+        self.btn_buscar.grid(row=5, column=0, columnspan=2, pady=5)
+
+        self.btn_exportar_b = tk.Button(form_frame, text="Exportar Bancários", state=tk.DISABLED, command=self.exportar_bancarios)
+        self.btn_exportar_b.grid(row=6, column=0, pady=5)
+
+        self.btn_exportar_m = tk.Button(form_frame, text="Exportar Manuais", state=tk.DISABLED, command=self.exportar_manuais)
+        self.btn_exportar_m.grid(row=6, column=1, pady=5)
+
+        self.btn_limpar = tk.Button(form_frame, text="Limpar Previews", command=self.limpar)
+        self.btn_limpar.grid(row=7, column=0, columnspan=2, pady=5)
+
+        # Preview - Bancários
+        tk.Label(preview_frame, text="Preview - Bancários").pack(anchor="w")
+        frame_b = tk.Frame(preview_frame)
+        frame_b.pack(fill="x")
+        self.tree_bancario = ttk.Treeview(frame_b, height=10)
+        self.tree_bancario.pack(side="left", fill="x", expand=True)
+        scroll_b = ttk.Scrollbar(frame_b, orient="vertical", command=self.tree_bancario.yview)
+        scroll_b.pack(side="right", fill="y")
+        self.tree_bancario.configure(yscrollcommand=scroll_b.set)
+
+        # Preview - Manuais
+        tk.Label(preview_frame, text="Preview - Manuais").pack(anchor="w", pady=(10, 0))
+        frame_m = tk.Frame(preview_frame)
+        frame_m.pack(fill="x")
+        self.tree_manual = ttk.Treeview(frame_m, height=10)
+        self.tree_manual.pack(side="left", fill="x", expand=True)
+        scroll_m = ttk.Scrollbar(frame_m, orient="vertical", command=self.tree_manual.yview)
+        scroll_m.pack(side="right", fill="y")
+        self.tree_manual.configure(yscrollcommand=scroll_m.set)
+
+    def selecionar_pasta(self):
+        pasta = filedialog.askdirectory(title="Selecione a pasta de destino", initialdir=self.pasta_destino)
+        if pasta:
+            self.pasta_destino = pasta
+            salvar_pasta_usada(pasta)
+
+    def buscar_dados(self):
+        try:
+            data_ini = self.data_inicial.get()
+            data_fim = self.data_final.get()
+            df = buscar_baixas(data_ini, data_fim)
+            self.df_bancaria = self.processar_bancarios(df[df["Tipo_Pagto"].isin(["A", "R", "B"])])
+            self.df_manual = self.processar_manuais(df[df["Tipo_Pagto"].isin(["M"])])
+            self.mostrar_preview(self.df_bancaria, self.tree_bancario)
+            self.mostrar_preview(self.df_manual, self.tree_manual)
+            self.btn_exportar_b.config(state=tk.NORMAL)
+            self.btn_exportar_m.config(state=tk.NORMAL)
+        except Exception as e:
+            messagebox.showerror("Erro", f"Erro ao buscar dados: {e}")
+
+    def processar_bancarios(self, df):
+        conta = self.conta.get()
+        subconta = self.subconta.get()
+        lancamentos = []
+        for data_baixa, grupo in df.groupby("Data"):
+            total_dia = 0
+            baixas_do_dia = []
+            for _, row in grupo.iterrows():
+                valor_parcela = int(round(row.Valor_Parcela * 100))
+                valor_base = int(round(row.Valor_Base * 100))
+                total_linha = int(round(row.Total * 100))
+                total_dia += total_linha
+                baixas_do_dia.extend(criar_lancamento_padrao(row.Lote, row.Comprador, row.Parcela, valor_parcela, valor_base))
+            historico = f"{data_baixa.strftime('%d/%m/%Y')} - LIQUIDAÇÃO DE COBRANÇA"
+            lancamentos.extend(gerar_lancamento_bancario(total_dia, historico, conta, subconta))
+            lancamentos.extend(baixas_do_dia)
+        return pd.DataFrame([l for l in lancamentos if l["Valor"] != 0])
+
+    def processar_manuais(self, df):
+        conta = self.conta.get()
+        subconta = self.subconta.get()
+        lancamentos = []
+        for _, row in df.iterrows():
+            valor_total = int(round(row.Total * 100))
+            valor_parcela = int(round(row.Valor_Parcela * 100))
+            valor_base = int(round(row.Valor_Base * 100))
+            historico = f"{row.Data.strftime('%d/%m/%Y')} - TRANSF. PIX REM: - {row.Comprador}"
+            lancamentos.extend(gerar_lancamento_bancario(-valor_total, historico, conta, subconta))
+            lancamentos.extend(criar_lancamento_padrao(row.Lote, row.Comprador, row.Parcela, valor_parcela, valor_base))
+        return pd.DataFrame([l for l in lancamentos if l["Valor"] != 0])
+
+    def mostrar_preview(self, df, tree):
+        tree.delete(*tree.get_children())
+        tree["columns"] = list(df.columns)
+        tree["show"] = "headings"
+        for col in df.columns:
+            tree.heading(col, text=col)
+            if col == "Conta":
+                tree.column(col, width=100, anchor='w', stretch=False)
+            elif col == "Sub-Conta":
+                tree.column(col, width=100, anchor='w', stretch=False)
+            elif col == "Fundo Operativo":
+                tree.column(col, width=80, anchor='w', stretch=False)
+            elif col == "Departamento":
+                tree.column(col, width=80, anchor='w', stretch=False)
+            elif col == "Restrição":
+                tree.column(col, width=60, anchor='w', stretch=False)
+            elif col == "Valor":
+                tree.column(col, width=100, anchor='w', stretch=False)
+            elif col == "Aviso":
+                tree.column(col, width=60, anchor='w', stretch=False)
+            elif col == "Histórico":
+                tree.column(col, width=400, anchor='w', stretch=False)
+            else:
+                tree.column(col, width=120, anchor='w', stretch=False)
+        for _, row in df.iterrows():
+            tree.insert("", "end", values=list(row))
+
+    def exportar_bancarios(self):
+        if not self.df_bancaria.empty and self.pasta_destino:
+            exportar_com_lote("lancamentos_bancaria.csv", "5124", self.df_bancaria, self.pasta_destino)
+            messagebox.showinfo("Sucesso", "Lote bancário exportado!")
+
+    def exportar_manuais(self):
+        if not self.df_manual.empty and self.pasta_destino:
+            exportar_com_lote("lancamentos_manual.csv", "5124", self.df_manual, self.pasta_destino)
+            messagebox.showinfo("Sucesso", "Lote manual exportado!")
+
+    def limpar(self):
+        self.tree_bancario.delete(*self.tree_bancario.get_children())
+        self.tree_manual.delete(*self.tree_manual.get_children())
+        self.df_bancaria = None
+        self.df_manual = None
+        self.btn_exportar_b.config(state=tk.DISABLED)
+        self.btn_exportar_m.config(state=tk.DISABLED)
 
 if __name__ == "__main__":
-    main()
+    root = tk.Tk()
+    root.geometry("1080x600")  # tamanho fixo
+    app = App(root)
+    root.mainloop()
