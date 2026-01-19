@@ -1,6 +1,6 @@
 import os
 import pandas as pd
-import pyodbc
+import pymssql
 import tkinter as tk
 from tkinter import filedialog, ttk, messagebox
 from dotenv import load_dotenv
@@ -24,18 +24,17 @@ FUNDO_OPERATIVO_PADRAO = "10"
 DEPARTAMENTO_PADRAO = "8012"
 RESTRICAO_GERAL = "0A"
 RESTRICAO_ESPECIFICA = "2"
-AVISO_LANCAMENTO = "N"
+AVISO_LANCAMENTO = "False"
 
 # --- Funções de Banco de Dados e Processamento ---
 
 def conectar_sql_server():
-    """Cria e retorna uma conexão com o banco de dados SQL Server."""
-    return pyodbc.connect(
-        f"DRIVER={{ODBC Driver 17 for SQL Server}};"
-        f"SERVER={os.getenv('SQL_SERVER')};"
-        f"DATABASE={os.getenv('SQL_DATABASE')};"
-        f"UID={os.getenv('SQL_USER')};"
-        f"PWD={os.getenv('SQL_PASSWORD')}"
+    """Cria e retorna uma conexão com o banco de dados SQL Server usando pymssql."""
+    return pymssql.connect(
+        server=os.getenv('SQL_SERVER'),
+        user=os.getenv('SQL_USER'),
+        password=os.getenv('SQL_PASSWORD'),
+        database=os.getenv('SQL_DATABASE')
     )
 
 def buscar_baixas(data_inicial, data_final):
@@ -68,7 +67,7 @@ def buscar_baixas(data_inicial, data_final):
         LEFT JOIN condominio.comprador AS c ON cl.id_comprador = c.id
         LEFT JOIN condominio.lote AS l ON cl.id_lote = l.id
         WHERE 
-            cp.data_credito BETWEEN ? AND ?
+            cp.data_credito BETWEEN %s AND %s
             AND (p.parcela_quitada = 1 OR i.pago = 1)
         ORDER BY cp.data_credito
     """
@@ -275,14 +274,14 @@ class App:
             total_dia = 0
             baixas_do_dia = []
             for _, row in grupo.iterrows():
-                valor_parcela_cents = int(round(row.Valor_Parcela * 100))
-                total_linha_cents = int(round(row.Total * 100))
+                valor_parcela_cents = int(round(row.Valor_Parcela))
+                total_linha_cents = int(round(row.Total))
                 is_intercalada = row.ID_Intercalado > 0
                 
                 if is_intercalada:
                     valor_base_cents = valor_parcela_cents
                 else:
-                    valor_base_cents = int(round(row.Valor_Base * 100))
+                    valor_base_cents = int(round(row.Valor_Base))
                 
                 total_dia += total_linha_cents
                 baixas_do_dia.extend(criar_lancamento_padrao(row.Lote, row.Comprador, row.Parcela, valor_parcela_cents, valor_base_cents, is_intercalada))
