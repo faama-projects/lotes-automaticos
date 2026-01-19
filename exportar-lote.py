@@ -5,6 +5,7 @@ import tkinter as tk
 from tkinter import filedialog, ttk, messagebox
 from dotenv import load_dotenv
 import json
+from decimal import Decimal, ROUND_HALF_UP
 
 # Carrega as variáveis de ambiente do arquivo .env
 load_dotenv()
@@ -80,32 +81,31 @@ def buscar_baixas(data_inicial, data_final):
         if conn:
             conn.close() 
 
-def criar_lancamento_padrao(lote, comprador, parcela, valor_parcela_cents, valor_base_cents, is_intercalada):
+def criar_lancamento_padrao(lote, comprador, parcela, valor_parcela, valor_base, is_intercalada):
     """Cria a estrutura de lançamento padrão, com histórico dinâmico."""
     if is_intercalada:
         historico = f"Pagto. Intercalada - {int(parcela)} - {comprador}"
     else:
         historico = f"Pagto. Parcela - {int(parcela)} - {comprador}"
-        
     return [
         {
             "Conta": CONTA_CLIENTES_LOTEAMENTO, "Sub-Conta": lote, "Fundo Operativo": FUNDO_OPERATIVO_PADRAO,
-            "Departamento": DEPARTAMENTO_PADRAO, "Restrição": RESTRICAO_GERAL, "Valor": -valor_base_cents,
+            "Departamento": DEPARTAMENTO_PADRAO, "Restrição": RESTRICAO_GERAL, "Valor": -valor_base,
             "Aviso": AVISO_LANCAMENTO, "Histórico": historico
         },
         {
             "Conta": CONTA_RECEITA_JUROS_FINANCEIROS, "Sub-Conta": "1", "Fundo Operativo": FUNDO_OPERATIVO_PADRAO,
-            "Departamento": DEPARTAMENTO_PADRAO, "Restrição": RESTRICAO_ESPECIFICA, "Valor": -(valor_parcela_cents - valor_base_cents),
+            "Departamento": DEPARTAMENTO_PADRAO, "Restrição": RESTRICAO_ESPECIFICA, "Valor": -(valor_parcela - valor_base),
             "Aviso": AVISO_LANCAMENTO, "Histórico": historico
         },
         {
             "Conta": CONTA_CAIXA_OU_BANCO, "Sub-Conta": "", "Fundo Operativo": FUNDO_OPERATIVO_PADRAO,
-            "Departamento": DEPARTAMENTO_PADRAO, "Restrição": RESTRICAO_GERAL, "Valor": valor_base_cents,
+            "Departamento": DEPARTAMENTO_PADRAO, "Restrição": RESTRICAO_GERAL, "Valor": valor_base,
             "Aviso": AVISO_LANCAMENTO, "Histórico": historico
         },
         {
             "Conta": CONTA_TRANSFERENCIA_RECEITA, "Sub-Conta": "", "Fundo Operativo": FUNDO_OPERATIVO_PADRAO,
-            "Departamento": DEPARTAMENTO_PADRAO, "Restrição": RESTRICAO_ESPECIFICA, "Valor": -valor_base_cents,
+            "Departamento": DEPARTAMENTO_PADRAO, "Restrição": RESTRICAO_ESPECIFICA, "Valor": -valor_base,
             "Aviso": AVISO_LANCAMENTO, "Histórico": historico
         }
     ]
@@ -271,26 +271,25 @@ class App:
         subconta = self.subconta.get()
         lancamentos = []
         for data_baixa, grupo in df.groupby("Data"):
-            total_dia = 0
+            total_dia = Decimal("0.00")
             baixas_do_dia = []
             for _, row in grupo.iterrows():
-                valor_parcela_cents = int(round(row.Valor_Parcela))
-                total_linha_cents = int(round(row.Total))
+                valor_parcela = Decimal(str(row.Valor_Parcela)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                total_linha = Decimal(str(row.Total)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 is_intercalada = row.ID_Intercalado > 0
-                
                 if is_intercalada:
-                    valor_base_cents = valor_parcela_cents
+                    valor_base = valor_parcela
                 else:
-                    valor_base_cents = int(round(row.Valor_Base))
-                
-                total_dia += total_linha_cents
-                baixas_do_dia.extend(criar_lancamento_padrao(row.Lote, row.Comprador, row.Parcela, valor_parcela_cents, valor_base_cents, is_intercalada))
-            
+                    valor_base = Decimal(str(row.Valor_Base)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                total_dia += total_linha
+                baixas_do_dia.extend(criar_lancamento_padrao(row.Lote, row.Comprador, row.Parcela, valor_parcela, valor_base, is_intercalada))
             historico = f"{data_baixa.strftime('%d/%m/%Y')} - LIQUIDAÇÃO DE COBRANÇA"
             lancamentos.extend(gerar_lancamento_bancario(total_dia, historico, conta, subconta))
             lancamentos.extend(baixas_do_dia)
-            
-        return pd.DataFrame([l for l in lancamentos if l["Valor"] != 0])
+        df_final = pd.DataFrame([l for l in lancamentos if l["Valor"] != 0])
+        if not df_final.empty:
+            df_final["Valor"] = df_final["Valor"].apply(lambda x: float(x))
+        return df_final
 
     def processar_manuais(self, df):
         if df.empty:
