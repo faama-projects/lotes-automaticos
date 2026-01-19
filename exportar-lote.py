@@ -298,24 +298,20 @@ class App:
         subconta = self.subconta.get()
         lancamentos = []
         for _, row in df.iterrows():
-            total_linha_cents = int(round(row.Total * 100))
-            valor_parcela_cents = int(round(row.Valor_Parcela * 100))
+            total_linha = Decimal(str(row.Total)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            valor_parcela = Decimal(str(row.Valor_Parcela)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             is_intercalada = row.ID_Intercalado > 0
-            
             if is_intercalada:
-                valor_base_cents = valor_parcela_cents
+                valor_base = valor_parcela
             else:
-                valor_base_cents = int(round(row.Valor_Base * 100))
-            
+                valor_base = Decimal(str(row.Valor_Base)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             historico = f"{row.Data.strftime('%d/%m/%Y')} - TRANSF. PIX REM: - {row.Comprador}"
-            lancamentos.extend(gerar_lancamento_bancario(-total_linha_cents, historico, conta, subconta))
-            lancamentos.extend(criar_lancamento_padrao(row.Lote, row.Comprador, row.Parcela, valor_parcela_cents, valor_base_cents, is_intercalada))
-            
-        # Adiciona a coluna ID_Intercalado ao resultado final para consistência
+            lancamentos.extend(gerar_lancamento_bancario(-total_linha, historico, conta, subconta))
+            lancamentos.extend(criar_lancamento_padrao(row.Lote, row.Comprador, row.Parcela, valor_parcela, valor_base, is_intercalada))
         df_result = pd.DataFrame([l for l in lancamentos if l["Valor"] != 0])
         if not df_result.empty:
-             df_result['ID_Intercalado'] = df['ID_Intercalado'].iloc[0] if not df.empty else 0
-
+            df_result["Valor"] = df_result["Valor"].apply(lambda x: float(x))
+            df_result['ID_Intercalado'] = df['ID_Intercalado'].iloc[0] if not df.empty else 0
         return df_result
 
     def mostrar_preview(self, df, tree):
